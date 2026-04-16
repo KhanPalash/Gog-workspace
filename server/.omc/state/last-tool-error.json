@@ -1,0 +1,7 @@
+{
+  "tool_name": "Grep",
+  "tool_input_preview": "{\"pattern\":\"def init_db\",\"path\":\"/data/data/com.termux/files/home/google-workspace/server\",\"output_mode\":\"content\",\"-A\":5}",
+  "error": "spawn /data/data/com.termux/files/usr/lib/node_modules/@anthropic-ai/claude-code/vendor/ripgrep/arm64-android/rg ENOENT",
+  "timestamp": "2026-04-16T00:27:22.649Z",
+  "retry_count": 2
+}

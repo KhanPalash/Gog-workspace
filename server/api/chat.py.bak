@@ -1,0 +1,194 @@
+"""
+Chat API endpoint - Handles user messages and AI responses
+"""
+
+import logging
+import json
+from datetime import datetime
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, desc
+
+from ..core.ai_orchestrator import AIOrchestrator
+from ..core.activity_logger import ActivityLogger
+from ..db.database import get_db
+from ..db.models import ChatMessage, ActivityLog, User
+from ..main import connection_manager
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+class ChatRequest(BaseModel):
+    message: str
+    user_id: int  # Added user_id to identify which user is making the request
+
+
+class ChatResponse(BaseModel):
+    message: str
+    tool_calls: List[dict] = []
+
+
+@router.post("/", response_model=ChatResponse)
+async def chat(
+    request: ChatRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Main chat endpoint:
+    1. Receive user message
+    2. Load chat history
+    3. Call AI orchestrator
+    4. Execute tools if needed
+    5. Store message and activity logs
+    6. Broadcast activity via WebSocket
+    7. Return response
+    """
+    try:
+        # Check if user exists
+        result = await db.execute(select(User).where(User.id == request.user_id))
+        user = result.scalar_one_or_none()
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        # Load chat history for this user
+        result = await db.execute(
+            select(ChatMessage)
+            .where(ChatMessage.user_id == request.user_id)
+            .order_by(ChatMessage.timestamp)
+            .limit(20)  # Last 20 messages for context
+        )
+        history_records = result.scalars().all()
+
+        chat_history = [
+            {"role": msg.role, "content": msg.content}
+            for msg in history_records
+        ]
+
+        # Initialize activity logger
+        activity_logger = ActivityLogger(connection_manager=connection_manager, db_session=db)
+
+        # We need to manually set the user_id in the db_session for the logger to use it
+        # as it expects to pass user_id to ActivityLog creation.
+        # But ActivityLogger._persist_to_db is a TODO, so we'll patch it below.
+
+        # Store user message
+        user_msg = ChatMessage(
+            user_id=request.user_id,
+            role="user",
+            content=request.message
+        )
+        db.add(user_msg)
+        await db.commit()
+
+        # Log activity: User message received
+        await activity_logger.log_activity(
+            activity_type="user_message",
+            title="User Message",
+            details=f"Received message from user {request.user_id}",
+            metadata={"message": request.message},
+            persist=False  # We handle ChatMessages separately
+        )
+
+        # Initialize and call AI orchestrator
+        orchestrator = AIOrchestrator(db, request.user_id, activity_logger)
+        await orchestrator.initialize()
+
+        # Process message through AI
+        response = await orchestrator.process_message(request.message, chat_history)
+
+        # Store assistant message
+        assistant_msg = ChatMessage(
+            user_id=request.user_id,
+            role="assistant",
+            content=response["message"]
+        )
+        db.add(assistant_msg)
+
+        # Log AI response activity
+        await activity_logger.log_activity(
+            activity_type="ai_response",
+            title="AI Response",
+            details=response["message"][:100] + "..." if len(response["message"]) > 100 else response["message"],
+            status="success",
+            persist=False
+        )
+
+        await db.commit()
+
+        # Broadcast final chat message (so UI can update its chat history)
+        await connection_manager.broadcast({
+            "type": "chat_complete",
+            "message": response["message"],
+            "tool_calls": response.get("tool_calls", [])
+        })
+
+        return ChatResponse(
+            message=response["message"],
+            tool_calls=response.get("tool_calls", [])
+        )
+
+    except Exception as e:
+        logger.error(f"Error in chat endpoint: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/history/{user_id}")
+async def get_chat_history(
+    user_id: int,
+    limit: int = 50,
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieve chat history for a user"""
+    result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.user_id == user_id)
+        .order_by(desc(ChatMessage.timestamp))
+        .limit(limit)
+    )
+    messages = result.scalars().all()
+
+    return {
+        "user_id": user_id,
+        "messages": [
+            {
+                "role": msg.role,
+                "content": msg.content,
+                "timestamp": msg.timestamp.isoformat()
+            }
+            for msg in reversed(messages)
+        ]
+    }
+
+
+@router.get("/activity/{user_id}")
+async def get_activity_log(
+    user_id: int,
+    limit: int = 100,
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieve activity log for a user"""
+    result = await db.execute(
+        select(ActivityLog)
+        .where(ActivityLog.user_id == user_id)
+        .order_by(desc(ActivityLog.timestamp))
+        .limit(limit)
+    )
+    logs = result.scalars().all()
+
+    return {
+        "user_id": user_id,
+        "activities": [
+            {
+                "type": log.type,
+                "title": log.title,
+                "details": json.loads(log.details_json) if log.details_json else None,
+                "status": log.status,
+                "timestamp": log.timestamp.isoformat()
+            }
+            for log in reversed(logs)
+        ]
+    }

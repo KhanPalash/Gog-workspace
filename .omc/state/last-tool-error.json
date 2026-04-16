@@ -1,0 +1,7 @@
+{
+  "tool_name": "Bash",
+  "tool_input_preview": "{\"command\":\"git remote add origin https://github.com/KhanPalash/Gog-workspace.git\",\"description\":\"Add GitHub remote\"}",
+  "error": "Exit code 3\nerror: remote origin already exists.",
+  "timestamp": "2026-04-16T01:13:51.105Z",
+  "retry_count": 5
+}

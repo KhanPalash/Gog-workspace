@@ -1,0 +1,25 @@
+# FastAPI Framework & Server
+fastapi
+uvicorn
+pydantic
+pydantic-settings
+
+# Database (SQLite via SQLAlchemy)
+sqlalchemy
+aiosqlite
+
+# Google Workspace APIs & Auth
+google-api-python-client
+google-auth-httplib2
+google-auth-oauthlib
+
+# AI / OpenAI SDK
+openai
+
+# Security & Encryption
+cryptography
+
+# Utilities
+python-dotenv
+websockets
+httpx
